@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>FunGlobalPlannerByHamza – Path Planning Visualizer</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f5f5f5;
+    }
+    #container {
+      display: flex;
+      height: 100vh;
+    }
+    #controls {
+      width: 320px;
+      background: #ffffff;
+      border-right: 1px solid #ddd;
+      padding: 16px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+    }
+    #controls h1 {
+      font-size: 18px;
+      margin: 0 0 4px;
+    }
+    #controls h2 {
+      font-size: 14px;
+      margin: 0 0 10px;
+      color: #666;
+    }
+    #controls p {
+      font-size: 13px;
+      margin: 4px 0 8px;
+    }
+    fieldset {
+      border-radius: 6px;
+      border: 1px solid #ccc;
+      padding: 6px 10px 8px;
+      margin-bottom: 10px;
+    }
+    legend {
+      font-size: 12px;
+      color: #555;
+      padding: 0 4px;
+    }
+    label {
+      font-size: 13px;
+    }
+    #buttons {
+      display: flex;
+      gap: 8px;
+      margin: 8px 0 6px;
+    }
+    #buttons button {
+      flex: 1;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid #888;
+      background: #fafafa;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    #buttons button:hover {
+      background: #e8f0ff;
+    }
+    #status {
+      font-size: 12px;
+      color: #555;
+      min-height: 32px;
+      margin-top: 4px;
+    }
+    #legend {
+      font-size: 12px;
+      margin-top: 8px;
+    }
+    #legend span.box {
+      display: inline-block;
+      width: 14px;
+      height: 14px;
+      border-radius: 2px;
+      margin-right: 3px;
+      vertical-align: middle;
+      border: 1px solid #aaa;
+    }
+    #canvasWrapper {
+      flex: 1;
+      padding: 12px;
+      box-sizing: border-box;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+    #gridCanvas {
+      background: #ffffff;
+      border-radius: 8px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.1);
+    }
+  </style>
+</head>
+<body>
+  <div id="container">
+    <div id="controls">
+      <h1>FunGlobalPlannerByHamza</h1>
+      <h2>Global Path Planning Visualizer</h2>
+      <p>
+        Grid world with obstacles. Start (S) must reach Goal (G).<br>
+        Choose a global planner and watch how it explores.
+      </p>
+
+      <fieldset>
+        <legend>Algorithm</legend>
+        <label><input type="radio" name="algo" value="dijkstra" checked> Dijkstra</label><br>
+        <label><input type="radio" name="algo" value="astar"> A* (Manhattan)</label><br>
+        <label><input type="radio" name="algo" value="greedy"> Greedy Best-First</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Grid</legend>
+        <p style="margin-bottom:4px;">
+          20×30 grid. Start and Goal are fixed.<br>
+          Obstacles are randomized (you can regenerate).
+        </p>
+        <div id="buttons">
+          <button id="btnRandom">Random obstacles</button>
+          <button id="btnRun">▶ Run planner</button>
+        </div>
+      </fieldset>
+
+      <div id="status">Status: waiting for you to click "Run planner".</div>
+
+      <div id="legend">
+        <p><b>Legend:</b></p>
+        <p>
+          <span class="box" style="background:#ffffff;"></span> Free cell &nbsp;
+          <span class="box" style="background:#333333;"></span> Obstacle
+        </p>
+        <p>
+          <span class="box" style="background:#ffeb3b;"></span> Frontier / Open set &nbsp;
+          <span class="box" style="background:#90caf9;"></span> Visited
+        </p>
+        <p>
+          <span class="box" style="background:#66bb6a;"></span> Final path &nbsp;
+          <span class="box" style="background:#f44336;"></span> S / G
+        </p>
+        <p style="margin-top:6px;">
+          Dijkstra → explores in all directions (cost only).<br>
+          A* → uses cost + heuristic (f = g + h).<br>
+          Greedy → heuristic only (h), can get "lost".
+        </p>
+      </div>
+    </div>
+
+    <div id="canvasWrapper">
+      <canvas id="gridCanvas" width="900" height="600"></canvas>
+    </div>
+  </div>
+
+  <script>
+    // ===== Grid definition =====
+    const rows = 20;
+    const cols = 30;
+    const canvas = document.getElementById("gridCanvas");
+    const ctx = canvas.getContext("2d");
+    const cellW = canvas.width / cols;
+    const cellH = canvas.height / rows;
+
+    // 0 = free, 1 = obstacle
+    let grid = [];
+    const start = {r: 2, c: 3};
+    const goal  = {r: 17, c: 26};
+
+    // Animation frames: each frame = {visitedSet, frontierSet, pathSet}
+    let frames = [];
+    let frameIndex = 0;
+    let animTimer = null;
+
+    function initGrid() {
+      grid = [];
+      for (let r = 0; r < rows; r++) {
+        const row = [];
+        for (let c = 0; c < cols; c++) {
+          row.push(0);
+        }
+        grid.push(row);
+      }
+    }
+
+    function randomizeObstacles() {
+      initGrid();
+      // Simple random obstacle field
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if ((r === start.r && c === start.c) || (r === goal.r && c === goal.c)) continue;
+          // probability of obstacle
+          const p = 0.18;
+          if (Math.random() < p) {
+            grid[r][c] = 1;
+          }
+        }
+      }
+      drawFrame({visited: new Set(), frontier: new Set(), path: new Set()});
+    }
+
+    // Encode cell as "r,c" string for sets
+    function key(r,c) { return r + "," + c; }
+
+    function decodeKey(k) {
+      const [r,c] = k.split(",").map(Number);
+      return {r, c};
+    }
+
+    // ===== Drawing =====
+    function drawFrame(frame) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const visited = frame.visited || new Set();
+      const frontier = frame.frontier || new Set();
+      const path = frame.path || new Set();
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = c * cellW;
+          const y = r * cellH;
+          const k = key(r,c);
+
+          // base color
+          let fill = "#ffffff";
+
+          if (grid[r][c] === 1) {
+            fill = "#333333"; // obstacle
+          }
+
+          // visited
+          if (visited.has(k)) fill = "#90caf9";
+
+          // frontier
+          if (frontier.has(k)) fill = "#ffeb3b";
+
+          // path
+          if (path.has(k)) fill = "#66bb6a";
+
+          // start / goal
+          if (r === start.r && c === start.c) fill = "#f44336";
+          if (r === goal.r && c === goal.c) fill = "#f44336";
+
+          ctx.fillStyle = fill;
+          ctx.fillRect(x, y, cellW, cellH);
+
+          ctx.strokeStyle = "#e0e0e0";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x, y, cellW, cellH);
+        }
+      }
+
+      // Optional: draw S / G text
+      ctx.fillStyle = "#ffffff";
+      ctx.font = Math.min(cellW, cellH) * 0.6 + "px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("S",
+        start.c * cellW + cellW/2,
+        start.r * cellH + cellH/2);
+      ctx.fillText("G",
+        goal.c * cellW + cellW/2,
+        goal.r * cellH + cellH/2);
+    }
+
+    // ===== Algorithms =====
+    function neighbors(r,c) {
+      const result = [];
+      const moves = [
+        {dr:-1, dc:0},
+        {dr: 1, dc:0},
+        {dr:0, dc:-1},
+        {dr:0, dc: 1}
+      ];
+      for (const m of moves) {
+        const nr = r + m.dr;
+        const nc = c + m.dc;
+        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && grid[nr][nc] === 0) {
+          result.push({r:nr, c:nc});
+        }
+      }
+      return result;
+    }
+
+    function manhattan(a,b) {
+      return Math.abs(a.r - b.r) + Math.abs(a.c - b.c);
+    }
+
+    // Priority queue using simple array (fine for this size)
+    function popBest(open, fScore) {
+      if (open.length === 0) return null;
+      let bestIdx = 0;
+      let bestKey = open[0];
+      let best = fScore[bestKey];
+      for (let i=1; i<open.length; i++) {
+        const k = open[i];
+        if (fScore[k] < best) {
+          best = fScore[k];
+          bestKey = k;
+          bestIdx = i;
+        }
+      }
+      open.splice(bestIdx,1);
+      return bestKey;
+    }
+
+    function reconstructPath(cameFrom, endKey) {
+      const path = new Set();
+      let current = endKey;
+      while (current != null) {
+        path.add(current);
+        current = cameFrom[current] || null;
+      }
+      return path;
+    }
+
+    function runPlanner(algo) {
+      frames = [];
+
+      const startKey = key(start.r, start.c);
+      const goalKey  = key(goal.r, goal.c);
+
+      const open = [startKey];
+      const cameFrom = {};
+      const gScore = {};
+      const fScore = {};
+      const visited = new Set();
+
+      gScore[startKey] = 0;
+      fScore[startKey] = heuristicCost(algo, start, start, goal); // will use appropriate cost
+
+      function heuristicCost(algo, pos, start, goal) {
+        const h = manhattan(pos, goal);
+        const g = manhattan(start, pos); // not exact but okay for demo if needed
+
+        if (algo === "dijkstra") {
+          // Dijkstra: f = g only (we'll override properly)
+          return 0;
+        } else if (algo === "astar") {
+          return h;
+        } else if (algo === "greedy") {
+          return h;
+        }
+        return h;
+      }
+
+      // But for proper Dijkstra/A* we'll manage f inside loop using real gScore
+      while (open.length > 0) {
+        // snapshot frontier & visited
+        const frontierSet = new Set(open);
+        const visitedCopy = new Set(visited);
+
+        // Select best
+        const currentKey = popBest(open, fScore);
+        if (currentKey === null) break;
+        visited.add(currentKey);
+
+        // Save frame before expanding neighbors
+        frames.push({
+          visited: visitedCopy,
+          frontier: frontierSet,
+          path: new Set()
+        });
+
+        if (currentKey === goalKey) {
+          // Found goal, reconstruct path
+          const path = reconstructPath(cameFrom, currentKey);
+          frames.push({
+            visited: new Set(visited),
+            frontier: new Set(),
+            path
+          });
+          return; // done
+        }
+
+        const {r, c} = decodeKey(currentKey);
+        const neigh = neighbors(r,c);
+
+        for (const nb of neigh) {
+          const nbKey = key(nb.r, nb.c);
+          if (visited.has(nbKey)) continue;
+
+          const tentative_g = (gScore[currentKey] ?? Infinity) + 1;
+
+          if (!(nbKey in gScore) || tentative_g < gScore[nbKey]) {
+            cameFrom[nbKey] = currentKey;
+            gScore[nbKey] = tentative_g;
+
+            let h = manhattan(nb, goal);
+            let f;
+            if (algo === "dijkstra") {
+              f = tentative_g;               // pure cost
+            } else if (algo === "astar") {
+              f = tentative_g + h;           // cost + heuristic
+            } else { // greedy
+              f = h;                         // heuristic only
+            }
+            fScore[nbKey] = f;
+
+            if (!open.includes(nbKey)) {
+              open.push(nbKey);
+            }
+          }
+        }
+      }
+
+      // If we exit loop without finding goal, show last state
+      frames.push({
+        visited: new Set(visited),
+        frontier: new Set(open),
+        path: new Set()
+      });
+    }
+
+    // ===== Animation control =====
+    const statusDiv = document.getElementById("status");
+
+    function startAnimation() {
+      if (frames.length === 0) {
+        statusDiv.textContent = "No path / steps to display.";
+        return;
+      }
+      frameIndex = 0;
+      if (animTimer) clearInterval(animTimer);
+
+      animTimer = setInterval(() => {
+        const frame = frames[frameIndex];
+        drawFrame(frame);
+
+        frameIndex++;
+        if (frameIndex >= frames.length) {
+          clearInterval(animTimer);
+          animTimer = null;
+
+          const last = frames[frames.length - 1];
+          if (last.path && last.path.size > 0) {
+            statusDiv.textContent = "Finished: path found.";
+          } else {
+            statusDiv.textContent = "Finished: goal not reachable.";
+          }
+        }
+      }, 70); // ms per frame
+    }
+
+    // ===== UI wiring =====
+    const btnRandom = document.getElementById("btnRandom");
+    const btnRun    = document.getElementById("btnRun");
+
+    btnRandom.addEventListener("click", () => {
+      if (animTimer) {
+        clearInterval(animTimer);
+        animTimer = null;
+      }
+      statusDiv.textContent = "Randomizing obstacles...";
+      randomizeObstacles();
+      statusDiv.textContent = "Obstacles updated. Choose algorithm and click Run.";
+    });
+
+    btnRun.addEventListener("click", () => {
+      if (animTimer) {
+        clearInterval(animTimer);
+        animTimer = null;
+      }
+      const algo = document.querySelector('input[name="algo"]:checked').value;
+      statusDiv.textContent = "Running " +
+        (algo === "dijkstra" ? "Dijkstra" : algo === "astar" ? "A*" : "Greedy Best-First") +
+        " search...";
+      runPlanner(algo);
+      startAnimation();
+    });
+
+    // Initialize
+    randomizeObstacles();
+    statusDiv.textContent = "Obstacles ready. Choose algorithm and click Run planner.";
+  </script>
+</body>
+</html>
